@@ -14,6 +14,7 @@ import logging
 import os
 import signal
 import sqlite3
+import sys
 import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -53,6 +54,14 @@ def open_database(db_path):
     db.execute("PRAGMA journal_mode=WAL")
     with open(SCHEMA_PATH, encoding="utf-8") as f:
         db.executescript(f.read())
+
+    # These columns were added to the schema after the first version.
+    # CREATE TABLE IF NOT EXISTS leaves an existing table unchanged, so a
+    # database made by the earlier schema gets them added here instead.
+    existing = {row[1] for row in db.execute("PRAGMA table_info(connections)")}
+    for name, sql_type in (("local_orig", "INTEGER"), ("history", "TEXT"), ("ip_proto", "INTEGER")):
+        if name not in existing:
+            db.execute(f"ALTER TABLE connections ADD COLUMN {name} {sql_type}")
     return db
 
 
@@ -159,15 +168,22 @@ def upsert_device(db, address, ts):
 
 
 def insert_connection(db, record, host_addresses):
-    # Zeek's JSON output leaves out fields that have no value (for example
-    # service or duration on a connection that never completed), so optional
-    # fields use .get() and become NULL.
+    # Zeek's JSON output leaves out fields that have no value: unfinished
+    # and connectionless records (a one-packet UDP broadcast, say) have no
+    # duration, orig_bytes or resp_bytes. Optional fields therefore use
+    # .get() and become NULL instead of stopping the insert.
+    local_orig = record.get("local_orig")
+    if local_orig is not None:
+        # SQLite has no boolean type; store Zeek's true/false as 1/0.
+        local_orig = 1 if local_orig else 0
+
     db.execute(
         """
         INSERT OR IGNORE INTO connections
             (uid, ts, orig_h, orig_p, resp_h, resp_p, proto, service,
-             duration, orig_bytes, resp_bytes, conn_state)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             duration, orig_bytes, resp_bytes, conn_state,
+             local_orig, history, ip_proto)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             record["uid"],
@@ -182,6 +198,9 @@ def insert_connection(db, record, host_addresses):
             record.get("orig_bytes"),
             record.get("resp_bytes"),
             record.get("conn_state"),
+            local_orig,
+            record.get("history"),
+            record.get("ip_proto"),
         ),
     )
     # Record the remote end of the connection as a device. The monitoring
@@ -276,7 +295,30 @@ def main():
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    run(load_config(args.config))
+    config = load_config(args.config)
+
+    # Zeek usually runs as root, so its log directory is often unreadable to
+    # an ordinary user. Name the path and the fix rather than show a traceback.
+    if not os.path.isdir(config["log_dir"]):
+        log.error(
+            "log directory %s does not exist or cannot be accessed by this user. "
+            "Check log_dir in %s, and that this user can enter every folder on the path.",
+            config["log_dir"], args.config,
+        )
+        sys.exit(1)
+    try:
+        run(config)
+    except PermissionError as error:
+        log.error(
+            "permission denied reading %s. Run the ingester as a user that can "
+            "read Zeek's logs (for example, give a group read access to the log "
+            "directory and add this user to it), or run it with sudo.",
+            error.filename,
+        )
+        sys.exit(1)
+    except sqlite3.OperationalError as error:
+        log.error("cannot open or write database %s: %s", config["db_path"], error)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

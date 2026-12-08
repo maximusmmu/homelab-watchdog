@@ -24,7 +24,13 @@ CREATE TABLE IF NOT EXISTS connections (
     duration    REAL,
     orig_bytes  INTEGER,
     resp_bytes  INTEGER,
-    conn_state  TEXT
+    conn_state  TEXT,
+    -- Zeek's local_orig boolean stored as 1/0: whether the source address
+    -- is on a local network. Separates inbound from outbound traffic
+    -- without parsing addresses. NULL when Zeek did not log it.
+    local_orig  INTEGER,
+    history     TEXT,              -- Zeek's letter codes for connection events, e.g. 'ShADadFf'
+    ip_proto    INTEGER            -- IP protocol number (6 = TCP, 17 = UDP)
 );
 
 -- One row per Zeek dns.log entry.
