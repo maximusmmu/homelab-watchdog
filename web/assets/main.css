@@ -1,0 +1,73 @@
+/* Base styles for the dashboard. Plain on purpose: readable text, clear
+   borders, colour only where it carries meaning (severity, warnings). */
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  color: #1a1a1a;
+  background: #f6f6f4;
+}
+
+main {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 24px 16px 64px;
+}
+
+h2 {
+  font-size: 1.2rem;
+  margin: 40px 0 4px;
+}
+
+/* One-sentence explanation under a section heading. */
+.section-intro {
+  margin: 0 0 16px;
+  color: #555;
+}
+
+/* Times, addresses and other supporting detail: smaller and quieter than
+   the explanations, which are the point of the page. */
+.meta {
+  font-size: 0.85rem;
+  color: #666;
+}
+
+button {
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 6px 12px;
+  border: 1px solid #888;
+  border-radius: 4px;
+  background: #fff;
+  color: #1a1a1a;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #eee;
+}
+
+.badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #fff;
+  background: #555;
+}
+
+.badge.high { background: #b3261e; }
+.badge.medium { background: #9a5b00; }
+.badge.low { background: #555; }
+.badge.new { background: #1f5fa8; }
+
+.error-banner {
+  padding: 12px 16px;
+  border: 1px solid #b3261e;
+  border-radius: 6px;
+  background: #fdecea;
+  color: #7a1712;
+}

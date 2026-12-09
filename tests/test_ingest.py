@@ -82,16 +82,21 @@ class IngestFixtureTest(unittest.TestCase):
         row = self.db.execute("SELECT query, qtype_name, rcode_name, answers FROM dns_queries").fetchone()
         self.assertEqual(row, ("github.com", "A", "NOERROR", '["140.82.112.3"]'))
 
-    def test_devices_skip_host_and_multicast_addresses(self):
-        # 192.168.1.50 is the host itself; ff02::fb is the mDNS multicast group.
+    def test_devices_hold_only_local_network_addresses(self):
+        # 192.168.1.50 is the host itself, ff02::fb is the mDNS multicast
+        # group, and 93.184.215.14 is an internet server: none is a device.
         addresses = {r[0] for r in self.db.execute("SELECT address FROM devices")}
-        self.assertEqual(addresses, {"fe80::da31:34ff:fe5b:72af", "93.184.215.14"})
+        self.assertEqual(addresses, {"fe80::da31:34ff:fe5b:72af"})
 
-    def test_multicast_and_broadcast_recognised(self):
-        for address in ("224.0.0.251", "239.255.255.250", "ff02::fb", "255.255.255.255"):
-            self.assertTrue(ingest.is_multicast_or_broadcast(address), address)
-        for address in ("192.168.1.10", "223.255.255.255", "fe80::1", "8.8.8.8"):
-            self.assertFalse(ingest.is_multicast_or_broadcast(address), address)
+    def test_local_addresses_recognised(self):
+        local = ("10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.10", "169.254.3.4",
+                 "100.101.102.103", "fe80::1", "fd7a:115c:a1e0::1")
+        not_local = ("8.8.8.8", "93.184.215.14", "172.32.0.1", "203.0.113.7", "100.128.0.1",
+                     "224.0.0.251", "255.255.255.255", "ff02::fb", "2606:4700::1111", "not an address")
+        for address in local:
+            self.assertTrue(ingest.is_local_address(address), address)
+        for address in not_local:
+            self.assertFalse(ingest.is_local_address(address), address)
 
 
     def test_old_database_gains_new_columns(self):

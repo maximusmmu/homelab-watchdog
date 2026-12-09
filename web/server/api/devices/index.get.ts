@@ -1,13 +1,15 @@
 // GET /api/devices
-// The device inventory, most recently seen first, without multicast and
-// broadcast group addresses.
+// Devices on the local network, most recently seen first. The ingester only
+// stores local addresses, but older databases may hold internet addresses
+// from before it did, so they are filtered out here as well.
 export default defineEventHandler(() => {
-  return readDb()
+  const devices = readDb()
     .prepare(`
       SELECT address, mac, hostname, user_label, first_seen, last_seen, status
       FROM devices
-      WHERE NOT ${isMulticastOrBroadcastSql('address')}
       ORDER BY last_seen DESC
     `)
-    .all()
+    .all() as { address: string }[]
+
+  return devices.filter((device) => isLocalAddress(device.address))
 })
