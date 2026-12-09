@@ -5,10 +5,16 @@ into SQLite. Runs continuously; start it with:
 
     nohup python3 ingester/ingest.py --config config.json > ingest.log 2>&1 &
 
+To load a saved capture instead (logs Zeek already wrote, e.g. from
+`zeek -r scan.pcap`), read the files once from the start and exit:
+
+    python3 ingester/ingest.py --config config.json --replay --log-dir path/to/logs
+
 Python standard library only, so there is nothing to install beyond Python 3.
 """
 
 import argparse
+import ipaddress
 import json
 import logging
 import os
@@ -146,9 +152,29 @@ class LogTailer:
 
         return lines
 
+    def read_remaining_lines(self):
+        """For replay: every line to the end of the file, including a last
+        line with no newline (a finished file will get no more data)."""
+        lines = self.read_new_lines()
+        if self.partial.strip():
+            lines.append(self.partial.decode("utf-8", errors="replace"))
+            self.partial = b""
+        return lines
+
     def close(self):
         if self.handle is not None:
             self.handle.close()
+
+
+def is_multicast_or_broadcast(address):
+    # Multicast (224.0.0.0/4, ff00::/8) and broadcast (255.255.255.255) are
+    # group destinations, not devices. On a real home network mDNS and SSDP
+    # to these addresses make up most traffic and would swamp the inventory.
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return ip.is_multicast or address == "255.255.255.255"
 
 
 def upsert_device(db, address, ts):
@@ -205,9 +231,9 @@ def insert_connection(db, record, host_addresses):
     )
     # Record the remote end of the connection as a device. The monitoring
     # machine appears in nearly every connection, so its own addresses (from
-    # the config) are skipped.
+    # the config) are skipped, as are multicast and broadcast groups.
     for address in (record["id.orig_h"], record["id.resp_h"]):
-        if address not in host_addresses:
+        if address not in host_addresses and not is_multicast_or_broadcast(address):
             upsert_device(db, address, record["ts"])
 
 
@@ -244,12 +270,15 @@ def ingest_lines(db, lines, insert, *extra):
     return count
 
 
-def run(config):
+def run(config, replay=False):
     db = open_database(config["db_path"])
     log.info("database %s", config["db_path"])
 
-    conn_log = LogTailer(os.path.join(config["log_dir"], "conn.log"), start_at_end=True)
-    dns_log = LogTailer(os.path.join(config["log_dir"], "dns.log"), start_at_end=True)
+    # Live mode starts at the end of each file: history is not backfilled.
+    # Replay mode starts at the beginning, because the whole file is the data.
+    start_at_end = not replay
+    conn_log = LogTailer(os.path.join(config["log_dir"], "conn.log"), start_at_end)
+    dns_log = LogTailer(os.path.join(config["log_dir"], "dns.log"), start_at_end)
 
     stopping = False
 
@@ -264,6 +293,16 @@ def run(config):
     conn_count = dns_count = 0
     last_summary = time.monotonic()
     try:
+        if replay:
+            # A saved capture will not grow, so read it once to the end and
+            # stop instead of polling.
+            conn_count = ingest_lines(
+                db, conn_log.read_remaining_lines(), insert_connection, config["host_addresses"]
+            )
+            dns_count = ingest_lines(db, dns_log.read_remaining_lines(), insert_dns_query)
+            log.info("replay finished: %d connections, %d DNS queries", conn_count, dns_count)
+            return
+
         while not stopping:
             conn_count += ingest_lines(
                 db, conn_log.read_new_lines(), insert_connection, config["host_addresses"]
@@ -292,10 +331,17 @@ def run(config):
 def main():
     parser = argparse.ArgumentParser(description="Copy Zeek logs into SQLite.")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, help="path to config JSON")
+    parser.add_argument(
+        "--replay", action="store_true",
+        help="read conn.log and dns.log from the beginning once, then exit",
+    )
+    parser.add_argument("--log-dir", help="read logs from this folder instead of log_dir in the config")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = load_config(args.config)
+    if args.log_dir:
+        config["log_dir"] = args.log_dir
 
     # Zeek usually runs as root, so its log directory is often unreadable to
     # an ordinary user. Name the path and the fix rather than show a traceback.
@@ -307,7 +353,7 @@ def main():
         )
         sys.exit(1)
     try:
-        run(config)
+        run(config, replay=args.replay)
     except PermissionError as error:
         log.error(
             "permission denied reading %s. Run the ingester as a user that can "

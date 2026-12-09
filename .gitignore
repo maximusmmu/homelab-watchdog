@@ -3,6 +3,6 @@ config.json
 *.db-wal
 *.db-shm
 __pycache__/
-config.json
 node_modules/
 .nuxt/
+.output/
