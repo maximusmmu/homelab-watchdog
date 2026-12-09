@@ -82,9 +82,17 @@ class IngestFixtureTest(unittest.TestCase):
         row = self.db.execute("SELECT query, qtype_name, rcode_name, answers FROM dns_queries").fetchone()
         self.assertEqual(row, ("github.com", "A", "NOERROR", '["140.82.112.3"]'))
 
-    def test_devices_skip_host_address(self):
+    def test_devices_skip_host_and_multicast_addresses(self):
+        # 192.168.1.50 is the host itself; ff02::fb is the mDNS multicast group.
         addresses = {r[0] for r in self.db.execute("SELECT address FROM devices")}
-        self.assertEqual(addresses, {"fe80::da31:34ff:fe5b:72af", "ff02::fb", "93.184.215.14"})
+        self.assertEqual(addresses, {"fe80::da31:34ff:fe5b:72af", "93.184.215.14"})
+
+    def test_multicast_and_broadcast_recognised(self):
+        for address in ("224.0.0.251", "239.255.255.250", "ff02::fb", "255.255.255.255"):
+            self.assertTrue(ingest.is_multicast_or_broadcast(address), address)
+        for address in ("192.168.1.10", "223.255.255.255", "fe80::1", "8.8.8.8"):
+            self.assertFalse(ingest.is_multicast_or_broadcast(address), address)
+
 
     def test_old_database_gains_new_columns(self):
         path = os.path.join(self.tmp.name, "old.db")
@@ -98,6 +106,23 @@ class IngestFixtureTest(unittest.TestCase):
         columns = {r[1] for r in db.execute("PRAGMA table_info(connections)")}
         db.close()
         self.assertTrue({"local_orig", "history", "ip_proto"} <= columns)
+
+
+class ReplayTest(unittest.TestCase):
+    def test_replay_reads_whole_file_and_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = {
+                "log_dir": os.path.join(HERE, "fixtures"),
+                "db_path": os.path.join(tmp, "replay.db"),
+                "poll_interval_seconds": 1,
+                "host_addresses": HOST_ADDRESSES,
+            }
+            ingest.run(config, replay=True)  # returns instead of polling forever
+            db = sqlite3.connect(config["db_path"])
+            counts = [db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                      for t in ("connections", "dns_queries")]
+            db.close()
+            self.assertEqual(counts, [2, 1])
 
 
 if __name__ == "__main__":

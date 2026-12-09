@@ -199,7 +199,7 @@ tables, confirm it survives an hourly rotation.
 
 Nuxt 3 (the student already works in Nuxt 3 and has deployed it behind an
 Apache reverse proxy on another project — do not introduce a different
-framework). Use Nuxt **server routes**; do not build a separate backend
+framework unless deemed absolutely superior). Use Nuxt **server routes**; do not build a separate backend
 service.
 
 Endpoints, all reading SQLite directly:
