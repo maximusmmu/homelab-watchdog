@@ -166,15 +166,34 @@ class LogTailer:
             self.handle.close()
 
 
-def is_multicast_or_broadcast(address):
-    # Multicast (224.0.0.0/4, ff00::/8) and broadcast (255.255.255.255) are
-    # group destinations, not devices. On a real home network mDNS and SSDP
-    # to these addresses make up most traffic and would swamp the inventory.
+# Address ranges that belong to the operator's own network. Listed out
+# rather than using Python's is_private, which also counts some reserved
+# internet ranges as private. Must match LOCAL_RANGES in
+# web/server/utils/network.ts, which the dashboard uses.
+LOCAL_NETWORKS = [
+    ipaddress.ip_network("10.0.0.0/8"),      # private (home routers)
+    ipaddress.ip_network("172.16.0.0/12"),   # private
+    ipaddress.ip_network("192.168.0.0/16"),  # private (most home routers)
+    ipaddress.ip_network("169.254.0.0/16"),  # IPv4 link-local
+    ipaddress.ip_network("100.64.0.0/10"),   # Tailscale addresses
+    ipaddress.ip_network("fe80::/10"),       # IPv6 link-local
+    ipaddress.ip_network("fc00::/7"),        # IPv6 private, incl. Tailscale
+]
+
+
+def is_local_address(address):
+    # The device inventory covers the operator's own network only. Internet
+    # servers this machine talks to are not devices the operator could name:
+    # one web page reaches dozens of them and they change constantly, so
+    # including them would bury the real devices. Every connection is still
+    # stored in `connections`, and the dashboard lists internet addresses
+    # that connect in separately. Multicast and broadcast fall outside these
+    # ranges too, so they are left out as well.
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
         return False
-    return ip.is_multicast or address == "255.255.255.255"
+    return any(ip in network for network in LOCAL_NETWORKS)
 
 
 def upsert_device(db, address, ts):
@@ -229,11 +248,11 @@ def insert_connection(db, record, host_addresses):
             record.get("ip_proto"),
         ),
     )
-    # Record the remote end of the connection as a device. The monitoring
-    # machine appears in nearly every connection, so its own addresses (from
-    # the config) are skipped, as are multicast and broadcast groups.
+    # Record the other end of the connection as a device if it is on the
+    # local network. The monitoring machine appears in nearly every
+    # connection, so its own addresses (from the config) are skipped.
     for address in (record["id.orig_h"], record["id.resp_h"]):
-        if address not in host_addresses and not is_multicast_or_broadcast(address):
+        if address not in host_addresses and is_local_address(address):
             upsert_device(db, address, record["ts"])
 
 

@@ -1,8 +1,7 @@
 // Multicast and broadcast addresses are groups, not devices. On a real home
 // network most traffic is mDNS and SSDP sent to them (224.0.0.251, ff02::fb,
-// 239.255.255.250, 255.255.255.255), which would swamp the device list and
-// the connection count. The ingester already keeps them out of `devices`;
-// this filter also hides any rows stored before it did.
+// 239.255.255.250, 255.255.255.255), which would swamp the connection count.
+// (They never reach the device list: it holds local addresses only.)
 //
 // Returns a SQL condition that is true when `column` holds such an address:
 //   IPv4 multicast 224.0.0.0/4  -> first number is 224 to 239
