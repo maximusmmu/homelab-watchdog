@@ -1,0 +1,22 @@
+# Runs the dashboard (Nuxt web server) as a system service: started at boot,
+# restarted if it stops unexpectedly. install.sh fills in the @...@ values
+# and copies this file to /etc/systemd/system/.
+[Unit]
+Description=Homelab Watchdog dashboard
+# The ingester creates the database the dashboard reads, so start it first.
+After=homelab-watchdog-ingest.service
+
+[Service]
+User=@USER@
+WorkingDirectory=@DIR@/web
+# Listen on this machine only. The dashboard has no login of its own; it is
+# reached through Tailscale or an SSH tunnel, which check who you are first.
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=WATCHDOG_CONFIG=@DIR@/config.json
+ExecStart=@NODE@ @DIR@/web/.output/server/index.mjs
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

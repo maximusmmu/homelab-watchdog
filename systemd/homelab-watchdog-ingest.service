@@ -1,0 +1,18 @@
+# Runs the ingester as a system service: started at boot, restarted if it
+# stops unexpectedly. install.sh fills in the @...@ values and copies this
+# file to /etc/systemd/system/.
+[Unit]
+Description=Homelab Watchdog ingester (copies Zeek's logs into the database)
+After=network-online.target
+
+[Service]
+# Runs as the person who installed it, not root, so the database belongs to
+# them and the dashboard can write to it too.
+User=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@PYTHON@ @DIR@/ingester/ingest.py --config @DIR@/config.json
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
