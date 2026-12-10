@@ -105,13 +105,64 @@ fi
 # --- 3. Settings file ---------------------------------------------------------
 step "3/7 Settings"
 
+# Read one setting from config.json, or a default if it is not there.
+read_setting() {
+  "$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], sys.argv[3]))' \
+    "$DIR/config.json" "$1" "$2"
+}
+
+# Ask who may open the dashboard, and save the answer in config.json. Asked
+# on first install only; to change it later, edit config.json and run again.
+choose_dashboard_access() {
+  cat <<'EOF'
+
+    Who should be able to open the dashboard?
+
+      1) Only this machine (recommended to start)
+         To view it from your laptop, use Tailscale or an SSH tunnel; both
+         check who you are first. Nothing new is opened on your network.
+
+      2) Any device on your home network, at http://<this machine>:3000
+         Easiest to use, but the dashboard has no password: anyone on your
+         network (family, guests, smart TVs and other gadgets) could see your
+         traffic history, and dismiss alerts or mark them "this was me".
+         Choose this if you trust everything connected to your network.
+
+    Either way, the dashboard does not answer anyone on the internet.
+    You can change this later: dashboard_access in config.json.
+
+EOF
+  local choice access=this-machine
+  read -r -p "    Choose 1 or 2 [1]: " choice
+  if [[ $choice == 2 ]]; then access=home-network; fi
+  as_user "$PYTHON" -c '
+import json, sys
+path, value = sys.argv[1], sys.argv[2]
+config = json.load(open(path))
+config["dashboard_access"] = value
+open(path, "w").write(json.dumps(config, indent=2) + "\n")
+' "$DIR/config.json" "$access"
+}
+
 if [[ -f $DIR/config.json ]]; then
   ok "Keeping your existing config.json"
 else
   as_user cp "$DIR/config.example.json" "$DIR/config.json"
   ok "Created config.json (this machine's own addresses are found automatically)"
+  choose_dashboard_access
 fi
-LOG_DIR="$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["log_dir"])' "$DIR/config.json")"
+LOG_DIR="$(read_setting log_dir /opt/zeek/logs/current)"
+
+# The dashboard listens on 127.0.0.1 (this machine only) or 0.0.0.0 (every
+# network this machine is on; the dashboard itself still refuses visitors
+# from outside a local network).
+ACCESS="$(read_setting dashboard_access this-machine)"
+case $ACCESS in
+  this-machine) HOST=127.0.0.1 ;;
+  home-network) HOST=0.0.0.0 ;;
+  *) fail "dashboard_access in config.json must be \"this-machine\" or \"home-network\", not \"$ACCESS\"." ;;
+esac
+ok "Dashboard can be opened from: $ACCESS"
 
 # --- 4. Permission to read Zeek's logs ----------------------------------------
 step "4/7 Letting $RUN_USER read Zeek's logs"
@@ -149,7 +200,7 @@ step "6/7 Installing the services (they start at boot and restart if they stop)"
 for service in "${SERVICES[@]}"; do
   # Fill this machine's details into the service file and install it.
   sed -e "s|@USER@|$RUN_USER|g" -e "s|@DIR@|$DIR|g" \
-    -e "s|@PYTHON@|$PYTHON|g" -e "s|@NODE@|$NODE|g" \
+    -e "s|@PYTHON@|$PYTHON|g" -e "s|@NODE@|$NODE|g" -e "s|@HOST@|$HOST|g" \
     "$DIR/systemd/$service.service" >"/etc/systemd/system/$service.service"
 done
 systemctl daemon-reload
@@ -157,6 +208,20 @@ systemctl enable --quiet "${SERVICES[@]}"
 # restart rather than start, so running this again after `git pull` loads the new code.
 systemctl restart "${SERVICES[@]}"
 ok "Services installed and started"
+
+# If the firewall is on, home devices cannot reach the dashboard until it
+# allows them. Open port 3000 to home-network address ranges only.
+if [[ $ACCESS == home-network ]] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  echo "    Your firewall (ufw) is on, so other devices cannot reach the dashboard yet."
+  if ask "Allow devices on your home network (and nowhere else) to reach it?"; then
+    for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+      ufw allow from "$range" to any port 3000 proto tcp comment "Homelab Watchdog dashboard" >/dev/null
+    done
+    ok "Firewall allows port 3000 from home-network addresses only"
+  else
+    warn "Other devices cannot open the dashboard until ufw allows port 3000."
+  fi
+fi
 
 # --- 7. Check ------------------------------------------------------------------
 step "7/7 Checking that it works"
@@ -178,25 +243,36 @@ ok "Ingester running, dashboard answering on this machine (port 3000)"
 echo
 echo "Homelab Watchdog is installed and running."
 
+# Optional either way: Tailscale shares the dashboard with your own devices
+# wherever they are, and with nobody else.
 if command -v tailscale >/dev/null; then
   echo
-  echo "    The dashboard has no password of its own, so it only listens on this machine."
-  echo "    Tailscale can share it with your own devices (and nobody else)."
+  echo "    Optional: Tailscale can also share the dashboard with your own devices,"
+  echo "    including when you are away from home, and with nobody else."
   if ask "Share it over Tailscale now?"; then
     tailscale serve --bg 3000 || warn "Tailscale could not share it; see the message above."
   fi
 fi
 
+echo
+echo "Open the dashboard:"
+if [[ $ACCESS == home-network ]]; then
+  # The address this machine uses on the home network: the one its traffic
+  # to the internet leaves from.
+  LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true)"
+  [[ -n $LAN_IP ]] || LAN_IP="<this machine's address>"
+  echo "  From any device at home:  http://$LAN_IP:3000"
+fi
 cat <<EOF
-
-Open the dashboard:
-  Over Tailscale:  the https:// address Tailscale printed (to set it up later:  sudo tailscale serve --bg 3000)
-  Over SSH:        on your laptop run  ssh -N -L 3000:localhost:3000 $RUN_USER@$(hostname)
-                   then open  http://localhost:3000
+  On this machine:  http://localhost:3000
+  Over Tailscale:   the https:// address Tailscale printed (set up later with:  sudo tailscale serve --bg 3000)
+  Over SSH:         on your laptop run  ssh -N -L 3000:localhost:3000 $RUN_USER@$(hostname)
+                    then open  http://localhost:3000
 
 Useful commands:
   Is it running?   systemctl status homelab-watchdog-ingest homelab-watchdog-web
   Ingester log:    journalctl -u homelab-watchdog-ingest -f
   Update:          git pull && sudo bash install.sh
+  Who can open it: edit dashboard_access in config.json, then  sudo bash install.sh
   Remove:          sudo bash install.sh --uninstall
 EOF

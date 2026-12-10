@@ -34,3 +34,12 @@ export function isLocalAddress(address: string): boolean {
     ([rangeFirst, low, high]) => first === rangeFirst && second >= low && second <= high,
   )
 }
+
+// Whether the dashboard should answer a visitor from this address: this
+// machine itself, or a device on a local network (including Tailscale).
+export function isAllowedVisitor(address: string): boolean {
+  // An IPv4 visitor can be reported in IPv6 form, e.g. ::ffff:192.168.1.20.
+  const plain = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
+  const thisMachine = plain === '::1' || plain.startsWith('127.')
+  return thisMachine || isLocalAddress(plain)
+}

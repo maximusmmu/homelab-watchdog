@@ -25,8 +25,9 @@ Zeek (JSON logs)  →  Python ingester  →  SQLite  →  Nuxt server routes  �
   stores them in a **SQLite** database file.
 - **The web app** (`web/`) reads that database and shows the dashboard.
 
-Everything runs on the one Linux machine you want to watch. You can view the
-dashboard from any computer that can reach that machine over Tailscale.
+Everything runs on the one Linux machine you want to watch. You open the
+dashboard in a web browser: on that machine, or from your other devices (see
+[Opening the dashboard](#opening-the-dashboard)).
 
 ---
 
@@ -38,7 +39,7 @@ dashboard from any computer that can reach that machine over Tailscale.
 | [Zeek](https://zeek.org) 8.0, installed and running | Zeek does the actual traffic capture. |
 | Python 3 | Runs the ingester. Nothing extra to install: it uses only the standard library. |
 | Node.js 20 or newer | Runs the web app. Check with `node --version`; newer versions are at [nodejs.org](https://nodejs.org/en/download). |
-| [Tailscale](https://tailscale.com) (recommended) | Lets you open the dashboard from your laptop without exposing it to the internet. |
+| [Tailscale](https://tailscale.com) (optional) | One way to open the dashboard from your other devices, including away from home. |
 
 ---
 
@@ -94,31 +95,55 @@ never need to change it.
 | `db_path` | The database file. A plain name like `watchdog.db` means "next to config.json". |
 | `poll_interval_seconds` | How often the ingester checks for new log lines. |
 | `host_addresses` | Extra addresses that belong to this machine. Its own addresses are found automatically; add one here only if, say, your router forwards a public address to it. |
+| `dashboard_access` | Who can open the dashboard: `"this-machine"` (the default) or `"home-network"`. See [Opening the dashboard](#opening-the-dashboard). |
 
-After changing it, restart the ingester:
-`sudo systemctl restart homelab-watchdog-ingest`.
+After changing a setting, run `sudo bash install.sh` again to apply it.
 
 ---
 
-## Opening the dashboard from another computer
+## Opening the dashboard
 
-The dashboard listens only on the Linux machine itself (port 3000). That is on
-purpose: it has no password of its own, so it is reached through Tailscale or
-SSH, which check who you are first.
+The dashboard has no password of its own. That keeps it simple, but it means
+the real question is *who can reach it*. You choose with the
+`dashboard_access` setting; the installer explains the two choices and asks
+the first time it runs.
 
-### Option A: Tailscale (recommended)
+| | `this-machine` (default) | `home-network` |
+|---|---|---|
+| Who can open it | Only the Linux machine itself, plus whatever you set up below | Any device connected to your home network |
+| How you open it | Tailscale or an SSH tunnel from your other devices | `http://<the Linux machine's address>:3000` in any browser at home |
+| The catch | One extra step to view it from your laptop | Everyone on your network (family, guests, smart TVs and other gadgets) can see your traffic history, and dismiss alerts or mark them "this was me" |
+| Good for | Shared households, networks with guests, or when you are not sure | A network where you trust everything connected to it |
 
-The installer offers to set this up. To do it later, run on the Linux machine:
+Neither choice makes the dashboard reachable from the internet. In
+`home-network` mode it also checks every visitor's address itself and turns
+away anything that is not on a local network, in case the machine can be
+reached from the internet some other way (see below).
+
+To switch, change `dashboard_access` in `config.json` and run
+`sudo bash install.sh` again. If your firewall (`ufw`) is on, the installer
+offers to let home devices through to port 3000, and nothing else.
+
+### From your home network (`home-network` mode)
+
+Open `http://<the Linux machine's address>:3000` on any device at home. The
+installer prints the exact address when it finishes; you can also find it with
+`ip -br addr` on the Linux machine.
+
+### With Tailscale (either mode)
+
+Tailscale shares the dashboard with your own devices only, wherever they are,
+including away from home. The installer offers to set it up. To do it later,
+run on the Linux machine:
 
 ```bash
 sudo tailscale serve --bg 3000
 ```
 
-It prints an address like `https://mint-box.your-tailnet.ts.net`. Open that in
-a browser on any of your own devices that are signed in to Tailscale. Nobody
-outside your Tailscale account can open it.
+It prints an address like `https://mint-box.your-tailnet.ts.net`. Open that on
+any of your devices that are signed in to Tailscale.
 
-### Option B: an SSH tunnel
+### With an SSH tunnel (either mode)
 
 If you already connect to the machine with SSH, run this on your laptop and
 keep the window open (on Windows, in PowerShell):
@@ -129,11 +154,11 @@ ssh -N -L 3000:localhost:3000 your-user@your-linux-machine
 
 Then open <http://localhost:3000> on the laptop.
 
-### Do not put it on the public internet
+### Do not put it on the internet
 
-Do not forward port 3000 on your router, or publish it through a web server
-that faces the internet. The dashboard has no password of its own; anyone
-who could open it could see your traffic and dismiss your alerts.
+Do not forward port 3000 on your router, put the machine in your router's
+"DMZ", or publish the dashboard through a web server that faces the internet.
+Anyone who could open it could see your traffic and dismiss your alerts.
 
 ---
 
@@ -193,6 +218,7 @@ everything and says what is wrong. Otherwise:
 | The page does not load at all | `journalctl -u homelab-watchdog-web -n 30` |
 | Your own machine shows up as a device | Add its address to `host_addresses` in `config.json`, then restart the ingester. |
 | Nothing shows up after a reboot | Zeek may not start at boot by itself: `sudo /opt/zeek/bin/zeekctl start`. |
+| Other devices at home cannot open the dashboard | Check that `dashboard_access` is `"home-network"` and that you ran `sudo bash install.sh` after changing it. If `ufw` is on, run the installer again and allow port 3000 when it asks. |
 
 ---
 
@@ -216,7 +242,8 @@ matches a numbered step in `install.sh`.
    Zeek would otherwise discard this machine's own outgoing traffic as
    damaged. After editing, Zeek is restarted with
    `sudo /opt/zeek/bin/zeekctl deploy`.
-3. **Creates `config.json`** from `config.example.json`, if it does not exist.
+3. **Creates `config.json`** from `config.example.json`, if it does not exist,
+   and asks who should be able to open the dashboard (`dashboard_access`).
 4. **Lets your account read Zeek's logs.** Zeek runs as root, so its logs are
    normally root-only. `/opt/zeek/logs/current` is usually a link to Zeek's
    working folder, so the permission goes on the real folder:
@@ -233,9 +260,11 @@ matches a numbered step in `install.sh`.
 5. **Builds the dashboard:** `cd web && npm ci && npm run build`. `npm ci`
    installs the exact library versions this project was tested with.
 6. **Installs two systemd services** from the `systemd/` folder, filling in
-   your user name and this folder's path. systemd starts them at boot and
-   restarts them if they stop. The dashboard's service listens on
-   `127.0.0.1:3000` only.
+   your user name, this folder's path, and the address the dashboard listens
+   on: `127.0.0.1` for `this-machine`, `0.0.0.0` for `home-network`. systemd
+   starts them at boot and restarts them if they stop. With `home-network`
+   and the `ufw` firewall on, it offers to allow port 3000 from home-network
+   address ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
 7. **Checks** that the ingester is running and the dashboard answers.
 
 To run the two parts by hand instead of as services:
@@ -264,6 +293,7 @@ tests/
 web/                 Nuxt 3 app
   server/api/        the API, one file per endpoint
   server/utils/      database access and address checks shared by the API
+  server/middleware/ turns away visitors from outside a local network
   pages/index.vue    the dashboard page
   components/        the parts of the page (alert card, device list, ...)
 ```
@@ -274,4 +304,5 @@ web/                 Nuxt 3 app
 - Detects and explains; it never blocks traffic.
 - Reads connection details (who, when, which port), never the contents of
   encrypted traffic.
-- No user accounts: access is controlled by Tailscale or SSH.
+- No user accounts or passwords: access is controlled by who can reach the
+  dashboard on the network (this machine, your home network, or Tailscale).

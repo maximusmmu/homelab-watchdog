@@ -9,9 +9,12 @@ After=homelab-watchdog-ingest.service
 [Service]
 User=@USER@
 WorkingDirectory=@DIR@/web
-# Listen on this machine only. The dashboard has no login of its own; it is
-# reached through Tailscale or an SSH tunnel, which check who you are first.
-Environment=HOST=127.0.0.1
+# Which network addresses to listen on, from dashboard_access in config.json:
+#   this-machine  -> 127.0.0.1, reachable only from this machine (or through
+#                    Tailscale or an SSH tunnel, which check who you are first)
+#   home-network  -> 0.0.0.0, reachable from other devices; the dashboard
+#                    itself then turns away anyone not on a local network
+Environment=HOST=@HOST@
 Environment=PORT=3000
 Environment=WATCHDOG_CONFIG=@DIR@/config.json
 ExecStart=@NODE@ @DIR@/web/.output/server/index.mjs

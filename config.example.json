@@ -2,5 +2,6 @@
   "log_dir": "/opt/zeek/logs/current",
   "db_path": "watchdog.db",
   "poll_interval_seconds": 1,
-  "host_addresses": []
+  "host_addresses": [],
+  "dashboard_access": "this-machine"
 }
