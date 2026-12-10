@@ -1,9 +1,10 @@
 """Homelab Watchdog ingester.
 
 Follows Zeek's JSON conn.log and dns.log as they grow and copies each entry
-into SQLite. Runs continuously; start it with:
+into SQLite. Runs continuously. install.sh sets it up as a system service;
+to run it by hand instead:
 
-    nohup python3 ingester/ingest.py --config config.json > ingest.log 2>&1 &
+    python3 ingester/ingest.py --config config.json
 
 To load a saved capture instead (logs Zeek already wrote, e.g. from
 `zeek -r scan.pcap`), read the files once from the start and exit:
@@ -20,6 +21,7 @@ import logging
 import os
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 
@@ -44,13 +46,42 @@ def load_config(path):
         config = json.load(f)
 
     # Resolve a relative database path against the config file's folder, not
-    # the current directory, so the result does not depend on where nohup was
-    # started from.
+    # the current directory, so the result does not depend on where the
+    # ingester was started from.
     config_dir = os.path.dirname(os.path.abspath(path))
     config["db_path"] = os.path.join(config_dir, config["db_path"])
     config.setdefault("poll_interval_seconds", 1)
-    config["host_addresses"] = set(config.get("host_addresses", []))
+    # This machine's own addresses: found automatically, plus any listed in
+    # the config (for example a public address the machine cannot see on its
+    # own network cards because a router forwards traffic to it).
+    config["host_addresses"] = (
+        detect_host_addresses() | {"127.0.0.1", "::1"} | set(config.get("host_addresses", []))
+    )
     return config
+
+
+def detect_host_addresses():
+    """Ask Linux for every address on this machine's network cards.
+
+    Saves the operator from looking up and typing the addresses, which also
+    change when the router hands out a new one. Runs once at startup, so a
+    restart picks up a changed address. `ip -j` prints JSON, so no text
+    parsing is needed.
+    """
+    try:
+        output = subprocess.run(
+            ["ip", "-j", "addr"], capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        # Not Linux, or no `ip` command: fall back to the config file's list.
+        log.warning("could not list this machine's addresses; using host_addresses from config only")
+        return set()
+
+    addresses = set()
+    for interface in json.loads(output):
+        for address_info in interface.get("addr_info", []):
+            addresses.add(address_info["local"])
+    return addresses
 
 
 def open_database(db_path):
@@ -305,8 +336,8 @@ def run(config, replay=False):
         nonlocal stopping
         stopping = True
 
-    # nohup ignores SIGHUP; SIGTERM (plain `kill`) should still shut down
-    # cleanly, committing whatever was read.
+    # systemd stops a service (and plain `kill` stops a program) by sending
+    # SIGTERM. Catch it to shut down cleanly, committing whatever was read.
     signal.signal(signal.SIGTERM, request_stop)
 
     conn_count = dns_count = 0
@@ -333,6 +364,15 @@ def run(config, replay=False):
 
             if time.monotonic() - last_summary >= SUMMARY_INTERVAL_SECONDS:
                 log.info("last minute: %d connections, %d DNS queries", conn_count, dns_count)
+                # A missing log file is waited for rather than treated as an
+                # error (Zeek creates it with its first entry), but repeat it
+                # every minute so a wrong log_dir cannot go unnoticed.
+                for tailer in (conn_log, dns_log):
+                    if tailer.handle is None:
+                        log.warning(
+                            "%s does not exist yet. If Zeek has been running for a while, "
+                            "log_dir in the config points at the wrong folder.", tailer.path,
+                        )
                 conn_count = dns_count = 0
                 last_summary = time.monotonic()
 
@@ -359,6 +399,7 @@ def main():
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = load_config(args.config)
+    log.info("this machine's addresses: %s", ", ".join(sorted(config["host_addresses"])))
     if args.log_dir:
         config["log_dir"] = args.log_dir
 

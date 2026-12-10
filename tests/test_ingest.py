@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingester"))
@@ -111,6 +112,28 @@ class IngestFixtureTest(unittest.TestCase):
         columns = {r[1] for r in db.execute("PRAGMA table_info(connections)")}
         db.close()
         self.assertTrue({"local_orig", "history", "ip_proto"} <= columns)
+
+
+class HostAddressTest(unittest.TestCase):
+    # Trimmed output of `ip -j addr` on a Linux machine with Tailscale.
+    IP_OUTPUT = json.dumps([
+        {"ifname": "lo", "addr_info": [{"local": "127.0.0.1"}, {"local": "::1"}]},
+        {"ifname": "enp3s0", "addr_info": [{"local": "192.168.1.50"}, {"local": "fe80::1a2b:3c4d:5e6f:7a8b"}]},
+        {"ifname": "tailscale0", "addr_info": [{"local": "100.101.102.103"}]},
+        {"ifname": "wlp2s0", "addr_info": []},
+    ])
+
+    def test_detects_every_address(self):
+        result = unittest.mock.Mock(stdout=self.IP_OUTPUT)
+        with unittest.mock.patch.object(ingest.subprocess, "run", return_value=result):
+            self.assertEqual(
+                ingest.detect_host_addresses(),
+                {"127.0.0.1", "::1", "192.168.1.50", "fe80::1a2b:3c4d:5e6f:7a8b", "100.101.102.103"},
+            )
+
+    def test_falls_back_to_nothing_without_ip_command(self):
+        with unittest.mock.patch.object(ingest.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(ingest.detect_host_addresses(), set())
 
 
 class ReplayTest(unittest.TestCase):
