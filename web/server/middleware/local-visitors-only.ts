@@ -9,6 +9,11 @@
 //
 // With "this-machine", every request comes from 127.0.0.1 and is allowed.
 export default defineEventHandler((event) => {
+  // `npm run dev` hands requests to the app internally rather than over a
+  // real network connection, so there is no visitor address to check. The
+  // development server listens on this machine only, so skipping is safe.
+  if (import.meta.dev) return
+
   // The address of the device actually connected. Headers such as
   // X-Forwarded-For are ignored on purpose: a visitor can write anything there.
   const visitor = getRequestIP(event) ?? ''

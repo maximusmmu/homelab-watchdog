@@ -9,7 +9,15 @@ export default defineEventHandler(() => {
       FROM devices
       ORDER BY last_seen DESC
     `)
-    .all() as { address: string }[]
+    .all() as {
+    address: string
+    mac: string | null
+    hostname: string | null
+    user_label: string | null
+    first_seen: number
+    last_seen: number
+    status: 'known' | 'unknown'
+  }[]
 
   return devices.filter((device) => isLocalAddress(device.address))
 })

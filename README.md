@@ -38,7 +38,7 @@ dashboard in a web browser: on that machine, or from your other devices (see
 | A Linux machine (tested on Linux Mint) | Zeek runs only on Linux. The dashboard can be *viewed* from any system. |
 | [Zeek](https://zeek.org) 8.0, installed and running | Zeek does the actual traffic capture. |
 | Python 3 | Runs the ingester. Nothing extra to install: it uses only the standard library. |
-| Node.js 20 or newer | Runs the web app. Check with `node --version`; newer versions are at [nodejs.org](https://nodejs.org/en/download). |
+| Node.js 20 or newer | Runs the web app. Linux Mint 22's own package is version 18, which is too old: install a newer one from [nodejs.org](https://nodejs.org/en/download) or with [nvm](https://github.com/nvm-sh/nvm). |
 | [Tailscale](https://tailscale.com) (optional) | One way to open the dashboard from your other devices, including away from home. |
 
 ---
@@ -61,8 +61,14 @@ If something is missing (for example Node.js is too old), it stops and says
 exactly what to install. Fix that and run the same command again; running it
 twice is always safe.
 
-> Installed Node.js with **nvm**? `sudo` cannot see it, so tell the installer
-> where it is: `sudo NODE=$(which node) bash install.sh`
+> **Installed Node.js with nvm?** The installer finds it by itself: it uses
+> the newest version in `~/.nvm`, even though `sudo` would normally only see
+> the system's older copy. To use a specific Node.js instead, name it:
+> `sudo NODE=$(which node) bash install.sh`
+>
+> The dashboard keeps using the exact version the installer picked. If you
+> later remove that version (`nvm uninstall`), run `sudo bash install.sh`
+> again so it switches to one you still have.
 
 ### Updating
 
@@ -95,7 +101,6 @@ never need to change it.
 | `db_path` | The database file. A plain name like `watchdog.db` means "next to config.json". |
 | `poll_interval_seconds` | How often the ingester checks for new log lines. |
 | `host_addresses` | Extra addresses that belong to this machine. Its own addresses are found automatically; add one here only if, say, your router forwards a public address to it. |
-| `dashboard_access` | Who can open the dashboard: `"this-machine"` (the default) or `"home-network"`. See [Opening the dashboard](#opening-the-dashboard). |
 
 After changing a setting, run `sudo bash install.sh` again to apply it.
 
@@ -104,33 +109,11 @@ After changing a setting, run `sudo bash install.sh` again to apply it.
 ## Opening the dashboard
 
 The dashboard has no password of its own. That keeps it simple, but it means
-the real question is *who can reach it*. You choose with the
-`dashboard_access` setting; the installer explains the two choices and asks
-the first time it runs.
+the real question is *who can reach it*. It only answers the Linux machine
+itself. From your other devices, reach it through Tailscale or an SSH tunnel,
+which both check who you are first.
 
-| | `this-machine` (default) | `home-network` |
-|---|---|---|
-| Who can open it | Only the Linux machine itself, plus whatever you set up below | Any device connected to your home network |
-| How you open it | Tailscale or an SSH tunnel from your other devices | `http://<the Linux machine's address>:3000` in any browser at home |
-| The catch | One extra step to view it from your laptop | Everyone on your network (family, guests, smart TVs and other gadgets) can see your traffic history, and dismiss alerts or mark them "this was me" |
-| Good for | Shared households, networks with guests, or when you are not sure | A network where you trust everything connected to it |
-
-Neither choice makes the dashboard reachable from the internet. In
-`home-network` mode it also checks every visitor's address itself and turns
-away anything that is not on a local network, in case the machine can be
-reached from the internet some other way (see below).
-
-To switch, change `dashboard_access` in `config.json` and run
-`sudo bash install.sh` again. If your firewall (`ufw`) is on, the installer
-offers to let home devices through to port 3000, and nothing else.
-
-### From your home network (`home-network` mode)
-
-Open `http://<the Linux machine's address>:3000` on any device at home. The
-installer prints the exact address when it finishes; you can also find it with
-`ip -br addr` on the Linux machine.
-
-### With Tailscale (either mode)
+### With Tailscale
 
 Tailscale shares the dashboard with your own devices only, wherever they are,
 including away from home. The installer offers to set it up. To do it later,
@@ -143,7 +126,7 @@ sudo tailscale serve --bg 3000
 It prints an address like `https://mint-box.your-tailnet.ts.net`. Open that on
 any of your devices that are signed in to Tailscale.
 
-### With an SSH tunnel (either mode)
+### With an SSH tunnel
 
 If you already connect to the machine with SSH, run this on your laptop and
 keep the window open (on Windows, in PowerShell):
@@ -160,21 +143,53 @@ Do not forward port 3000 on your router, put the machine in your router's
 "DMZ", or publish the dashboard through a web server that faces the internet.
 Anyone who could open it could see your traffic and dismiss your alerts.
 
+### For testing only: open it to the whole home network
+
+Not recommended, and not offered by the installer. Because the dashboard has
+no password, **anyone on your network** (family, guests, smart TVs and other
+gadgets, or an intruder that has already joined it) could see your traffic
+history and dismiss alerts or mark them "this was me", which hides the very
+activity Watchdog is meant to show you. Use it briefly, for example to try the
+dashboard from a phone, on a network where you trust everything connected.
+
+1. Add `"dashboard_access": "home-network"` to `config.json`, then run
+   `sudo bash install.sh`. It warns you that the testing setting is on and
+   prints the address to open (`http://<the Linux machine's address>:3000`).
+2. If the `ufw` firewall is on, let home devices through, and nothing else:
+
+   ```bash
+   for r in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do sudo ufw allow from $r to any port 3000 proto tcp; done
+   ```
+
+Even in this mode the dashboard turns away visitors from outside a local
+network, in case the machine can be reached from the internet some other way.
+
+**When you are done,** remove the line (or set it to `"this-machine"`), run
+`sudo bash install.sh` again, and remove the firewall rules with
+`sudo ufw status numbered` and `sudo ufw delete <number>`.
+
 ---
 
 ## Using the dashboard
 
-- **The sensor line** at the top says when traffic was last recorded. If it
-  turns amber, Zeek or the ingester has stopped.
-- **Alerts** each explain what happened, why it matters, and what to do.
-  - **Dismiss**: you've seen it. If it happens again, you'll get a new alert.
-  - **This was me**: you caused it yourself, for example by scanning your own
-    machine to test it. Alerts like it from that address stop for good.
-  - **Show the raw log**: the exact connection records behind the alert.
-- **Devices on your network**: everything on your home network this machine
-  has seen. Click a name to rename it; unnamed ones are marked New.
-- **Connecting in from the internet**: outside addresses that opened
-  connections to this machine in the last 7 days, and which ports they used.
+At the top, the **sensor line** says when traffic was last recorded; if it
+turns amber, Zeek or the ingester has stopped. Below it, four numbers sum up
+what has been seen. The rest is in three tabs. A number on a tab means
+something there is waiting for you:
+
+| Tab | What it shows | The number on the tab |
+|---|---|---|
+| **Alerts** | Things worth your attention, each explaining what happened, why it matters and what to do. | Open alerts |
+| **Your network** | Every device on your home network this machine has seen. Click a name to rename it; unnamed ones are marked New. | Devices still marked New |
+| **From the internet** | Outside addresses that opened connections to this machine in the last 7 days, and which ports they used. | Addresses that appeared since you last opened the tab |
+
+Each alert has three buttons:
+
+- **Dismiss**: you've seen it. If it happens again, you'll get a new alert.
+- **This was me**: you caused it yourself, for example by scanning your own
+  machine to test it. Alerts like it from that address stop for good. The
+  dashboard explains this and asks you to confirm first.
+- **Show the raw log**: the exact connection records behind the alert.
 
 ---
 
@@ -217,8 +232,9 @@ everything and says what is wrong. Otherwise:
 | The dashboard says it cannot open the database | The ingester creates it: check that it is running. |
 | The page does not load at all | `journalctl -u homelab-watchdog-web -n 30` |
 | Your own machine shows up as a device | Add its address to `host_addresses` in `config.json`, then restart the ingester. |
+| The dashboard stopped starting after you changed Node.js versions with nvm | Run `sudo bash install.sh` again so it uses a version you still have. |
 | Nothing shows up after a reboot | Zeek may not start at boot by itself: `sudo /opt/zeek/bin/zeekctl start`. |
-| Other devices at home cannot open the dashboard | Check that `dashboard_access` is `"home-network"` and that you ran `sudo bash install.sh` after changing it. If `ufw` is on, run the installer again and allow port 3000 when it asks. |
+| The sensor line says no traffic recently, but Zeek is running | The ingester may be reading the wrong folder. `journalctl -u homelab-watchdog-ingest -n 30` says "does not exist yet" if so; set `log_dir` in `config.json` to `/opt/zeek/logs/current` and run `sudo bash install.sh` again. |
 
 ---
 
@@ -228,7 +244,10 @@ For anyone who wants to understand the setup, or do it by hand. Each step
 matches a numbered step in `install.sh`.
 
 1. **Checks prerequisites:** Linux with systemd, Python 3, Node.js 20 or
-   newer, and Zeek in `/opt/zeek`.
+   newer, and Zeek in `/opt/zeek`. For Node.js it looks, in order, at a
+   `NODE=` you give it, the newest version installed with nvm, and the
+   system's own. (`sudo` replaces your PATH with a fixed system one, so
+   without this step it would only ever find the system's copy.)
 2. **Checks Zeek's settings.** `/opt/zeek/share/zeek/site/local.zeek` needs:
 
    ```
@@ -243,7 +262,7 @@ matches a numbered step in `install.sh`.
    damaged. After editing, Zeek is restarted with
    `sudo /opt/zeek/bin/zeekctl deploy`.
 3. **Creates `config.json`** from `config.example.json`, if it does not exist,
-   and asks who should be able to open the dashboard (`dashboard_access`).
+   and checks that `log_dir` contains Zeek's `conn.log`.
 4. **Lets your account read Zeek's logs.** Zeek runs as root, so its logs are
    normally root-only. `/opt/zeek/logs/current` is usually a link to Zeek's
    working folder, so the permission goes on the real folder:
@@ -261,10 +280,8 @@ matches a numbered step in `install.sh`.
    installs the exact library versions this project was tested with.
 6. **Installs two systemd services** from the `systemd/` folder, filling in
    your user name, this folder's path, and the address the dashboard listens
-   on: `127.0.0.1` for `this-machine`, `0.0.0.0` for `home-network`. systemd
-   starts them at boot and restarts them if they stop. With `home-network`
-   and the `ufw` firewall on, it offers to allow port 3000 from home-network
-   address ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+   on (`127.0.0.1`, this machine only, unless the testing setting is on).
+   systemd starts them at boot and restarts them if they stop.
 7. **Checks** that the ingester is running and the dashboard answers.
 
 To run the two parts by hand instead of as services:
@@ -305,4 +322,4 @@ web/                 Nuxt 3 app
 - Reads connection details (who, when, which port), never the contents of
   encrypted traffic.
 - No user accounts or passwords: access is controlled by who can reach the
-  dashboard on the network (this machine, your home network, or Tailscale).
+  dashboard: this machine, or your own devices through Tailscale or SSH.

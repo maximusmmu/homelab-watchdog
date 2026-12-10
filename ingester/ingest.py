@@ -364,6 +364,15 @@ def run(config, replay=False):
 
             if time.monotonic() - last_summary >= SUMMARY_INTERVAL_SECONDS:
                 log.info("last minute: %d connections, %d DNS queries", conn_count, dns_count)
+                # A missing log file is waited for rather than treated as an
+                # error (Zeek creates it with its first entry), but repeat it
+                # every minute so a wrong log_dir cannot go unnoticed.
+                for tailer in (conn_log, dns_log):
+                    if tailer.handle is None:
+                        log.warning(
+                            "%s does not exist yet. If Zeek has been running for a while, "
+                            "log_dir in the config points at the wrong folder.", tailer.path,
+                        )
                 conn_count = dns_count = 0
                 last_summary = time.monotonic()
 

@@ -58,13 +58,37 @@ command -v systemctl >/dev/null || fail "This installer needs systemd, which Lin
 PYTHON="$(command -v python3)" || fail "Python 3 is missing. Install it with:  sudo apt install python3"
 ok "Python: $("$PYTHON" --version)"
 
-# sudo does not see Node installed with nvm, so it can be named with NODE=.
-NODE="${NODE:-$(command -v node || true)}"
-[[ -n $NODE ]] || fail "Node.js is missing. Install version 20 or newer from https://nodejs.org/en/download
-    If you installed it with nvm, run:  sudo NODE=\$(which node) bash install.sh"
-node_major="$("$NODE" -p 'process.versions.node.split(".")[0]')"
-((node_major >= 20)) || fail "Node.js $("$NODE" --version) is too old; version 20 or newer is needed."
-ok "Node.js: $("$NODE" --version)"
+# Which Node.js to use. sudo replaces your PATH with a fixed system one, so
+# `node` here finds the system's copy (Linux Mint 22 ships an old 18.x) and
+# not one installed with nvm, which lives in your home folder. So look in
+# this order: a NODE= given on the command line, then the newest version
+# installed with nvm, then the system's.
+node_major() { "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
+find_node() {
+  if [[ -n ${NODE:-} ]]; then
+    echo "$NODE"
+    return
+  fi
+  local home best="" candidate
+  home="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+  for candidate in "$home"/.nvm/versions/node/*/bin/node; do
+    [[ -x $candidate ]] || continue
+    if [[ -z $best ]] || (($(node_major "$candidate") > $(node_major "$best"))); then
+      best="$candidate"
+    fi
+  done
+  if [[ -n $best ]]; then
+    echo "$best"
+  else
+    command -v node || true
+  fi
+}
+NODE="$(find_node)"
+NODE_HELP="Install Node.js 20 or newer (https://nodejs.org/en/download, or with nvm). If it is
+    installed somewhere unusual, point the installer at it:  sudo NODE=\$(which node) bash install.sh"
+[[ -n $NODE ]] || fail "Node.js is missing. $NODE_HELP"
+(($(node_major "$NODE") >= 20)) || fail "Node.js $("$NODE" --version) at $NODE is too old. $NODE_HELP"
+ok "Node.js: $("$NODE" --version) ($NODE)"
 
 [[ -x $ZEEK_DIR/bin/zeek ]] ||
   fail "Zeek was not found in $ZEEK_DIR. Install it first (https://zeek.org), or run with ZEEK_DIR=/its/folder."
@@ -111,58 +135,34 @@ read_setting() {
     "$DIR/config.json" "$1" "$2"
 }
 
-# Ask who may open the dashboard, and save the answer in config.json. Asked
-# on first install only; to change it later, edit config.json and run again.
-choose_dashboard_access() {
-  cat <<'EOF'
-
-    Who should be able to open the dashboard?
-
-      1) Only this machine (recommended to start)
-         To view it from your laptop, use Tailscale or an SSH tunnel; both
-         check who you are first. Nothing new is opened on your network.
-
-      2) Any device on your home network, at http://<this machine>:3000
-         Easiest to use, but the dashboard has no password: anyone on your
-         network (family, guests, smart TVs and other gadgets) could see your
-         traffic history, and dismiss alerts or mark them "this was me".
-         Choose this if you trust everything connected to your network.
-
-    Either way, the dashboard does not answer anyone on the internet.
-    You can change this later: dashboard_access in config.json.
-
-EOF
-  local choice access=this-machine
-  read -r -p "    Choose 1 or 2 [1]: " choice
-  if [[ $choice == 2 ]]; then access=home-network; fi
-  as_user "$PYTHON" -c '
-import json, sys
-path, value = sys.argv[1], sys.argv[2]
-config = json.load(open(path))
-config["dashboard_access"] = value
-open(path, "w").write(json.dumps(config, indent=2) + "\n")
-' "$DIR/config.json" "$access"
-}
-
 if [[ -f $DIR/config.json ]]; then
   ok "Keeping your existing config.json"
 else
   as_user cp "$DIR/config.example.json" "$DIR/config.json"
   ok "Created config.json (this machine's own addresses are found automatically)"
-  choose_dashboard_access
 fi
 LOG_DIR="$(read_setting log_dir /opt/zeek/logs/current)"
 
-# The dashboard listens on 127.0.0.1 (this machine only) or 0.0.0.0 (every
-# network this machine is on; the dashboard itself still refuses visitors
-# from outside a local network).
+# The dashboard listens on 127.0.0.1: only this machine can open it, and
+# other devices reach it through Tailscale or an SSH tunnel, which both check
+# who you are first. The installer never offers anything else.
+#
+# "home-network" (listen on 0.0.0.0) exists for testing only and must be
+# typed into config.json by hand: the dashboard has no password, so it would
+# let anyone on the network see the traffic history and silence alerts.
 ACCESS="$(read_setting dashboard_access this-machine)"
 case $ACCESS in
   this-machine) HOST=127.0.0.1 ;;
   home-network) HOST=0.0.0.0 ;;
   *) fail "dashboard_access in config.json must be \"this-machine\" or \"home-network\", not \"$ACCESS\"." ;;
 esac
-ok "Dashboard can be opened from: $ACCESS"
+if [[ $ACCESS == home-network ]]; then
+  warn "dashboard_access is \"home-network\", a testing setting. Anyone on your network
+             can open the dashboard, see your traffic history and silence alerts.
+             Set it back to \"this-machine\" and run this again when you are done testing."
+else
+  ok "Dashboard can be opened from this machine only"
+fi
 
 # --- 4. Permission to read Zeek's logs ----------------------------------------
 step "4/7 Letting $RUN_USER read Zeek's logs"
@@ -181,6 +181,9 @@ setfacl -d -m "u:$RUN_USER:rX" "$REAL_LOG_DIR"
 as_user ls "$LOG_DIR" >/dev/null 2>&1 ||
   fail "$RUN_USER still cannot open $LOG_DIR. A folder above it may be locked down; check with:  namei -l $REAL_LOG_DIR"
 ok "$RUN_USER can read $LOG_DIR"
+[[ -f $LOG_DIR/conn.log ]] ||
+  warn "There is no conn.log in $LOG_DIR yet. If Zeek has been running for a while,
+             log_dir in config.json probably points at the wrong folder."
 
 # --- 5. Build the dashboard ---------------------------------------------------
 step "5/7 Building the dashboard (this can take a few minutes)"
@@ -209,18 +212,11 @@ systemctl enable --quiet "${SERVICES[@]}"
 systemctl restart "${SERVICES[@]}"
 ok "Services installed and started"
 
-# If the firewall is on, home devices cannot reach the dashboard until it
-# allows them. Open port 3000 to home-network address ranges only.
+# Testing setting only: the firewall is left alone, so a test does not leave
+# a lasting hole in it. The README says how to open port 3000 by hand.
 if [[ $ACCESS == home-network ]] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  echo "    Your firewall (ufw) is on, so other devices cannot reach the dashboard yet."
-  if ask "Allow devices on your home network (and nowhere else) to reach it?"; then
-    for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
-      ufw allow from "$range" to any port 3000 proto tcp comment "Homelab Watchdog dashboard" >/dev/null
-    done
-    ok "Firewall allows port 3000 from home-network addresses only"
-  else
-    warn "Other devices cannot open the dashboard until ufw allows port 3000."
-  fi
+  warn "Your firewall (ufw) is on, so other devices still cannot reach the dashboard.
+             The README's testing section shows how to allow them for a test."
 fi
 
 # --- 7. Check ------------------------------------------------------------------
@@ -261,7 +257,7 @@ if [[ $ACCESS == home-network ]]; then
   # to the internet leaves from.
   LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true)"
   [[ -n $LAN_IP ]] || LAN_IP="<this machine's address>"
-  echo "  From any device at home:  http://$LAN_IP:3000"
+  echo "  From any device at home (testing setting):  http://$LAN_IP:3000"
 fi
 cat <<EOF
   On this machine:  http://localhost:3000
@@ -273,6 +269,5 @@ Useful commands:
   Is it running?   systemctl status homelab-watchdog-ingest homelab-watchdog-web
   Ingester log:    journalctl -u homelab-watchdog-ingest -f
   Update:          git pull && sudo bash install.sh
-  Who can open it: edit dashboard_access in config.json, then  sudo bash install.sh
   Remove:          sudo bash install.sh --uninstall
 EOF
