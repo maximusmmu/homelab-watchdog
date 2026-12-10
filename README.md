@@ -183,13 +183,57 @@ something there is waiting for you:
 | **Your network** | Every device on your home network this machine has seen. Click a name to rename it; unnamed ones are marked New. | Devices still marked New |
 | **From the internet** | Outside addresses that opened connections to this machine in the last 7 days, and which ports they used. | Addresses that appeared since you last opened the tab |
 
-Each alert has three buttons:
+Each alert has these buttons:
 
 - **Dismiss**: you've seen it. If it happens again, you'll get a new alert.
-- **This was me**: you caused it yourself, for example by scanning your own
-  machine to test it. Alerts like it from that address stop for good. The
-  dashboard explains this and asks you to confirm first.
+- **This was me** (port scans only): you caused it yourself, for example by
+  scanning your own machine to test it. Port scan alerts from that address
+  stop until you undo it. The dashboard explains this and asks you to
+  confirm first.
 - **Show the raw log**: the exact connection records behind the alert.
+
+Addresses you marked "This was me" are listed at the bottom of the Alerts
+tab, under **Addresses you marked "This was me"**. **Alert me again** undoes
+it. Nothing is ever blocked: those addresses can still connect, they just
+don't raise alerts.
+
+### What raises an alert
+
+The ingester checks once a minute.
+
+| Alert | When | Severity |
+|---|---|---|
+| **Port scan** | One address tries more than 15 different ports on this machine within 5 minutes, and gets no answer or is refused on them | High |
+| **New device** | A device appears on your home network that this machine has never seen and you haven't named | Medium |
+
+- A port scan from the same address raises one alert per 30 minutes, not one
+  per minute while the scan goes on.
+- Each device gets one new-device alert, ever. Naming it in the **Your
+  network** tab clears that alert.
+- For the first 24 hours after installing, Watchdog is learning which devices
+  are normally there, so it raises no new-device alerts. Otherwise it would
+  start with one for every device in the house.
+
+The wording of every alert is in `ingester/explanations.py`; the rules that
+decide when to raise one are in `ingester/detect.py`.
+
+### Trying it out: set off a port scan alert
+
+From **another device on your network**, scan the Linux machine with
+[nmap](https://nmap.org/download). For example, on Windows install nmap
+(it includes Npcap), then in PowerShell:
+
+```
+nmap -p 1-200 <the Linux machine's address>
+```
+
+The alert appears within about a minute and a half: Zeek logs a probe once it
+gives up waiting for an answer, and Watchdog checks once a minute.
+
+- Scanning the machine from itself does not work: that traffic never crosses
+  the network card Zeek watches.
+- To try again, use **Dismiss**, not **This was me** (which would silence your
+  device for good), and wait 30 minutes, or scan from a different device.
 
 ---
 
@@ -217,6 +261,10 @@ installer does", step 2.)
 Replayed records keep their original times. Anything recorded on an earlier
 day will not count toward "today" or "last 24 hours" on the dashboard.
 
+After a replay, the ingester checks the loaded records for alerts straight
+away. Detection goes by the times in the records rather than the clock, so a
+scan in a capture from last week still raises an alert (dated last week).
+
 ---
 
 ## Troubleshooting
@@ -234,6 +282,7 @@ everything and says what is wrong. Otherwise:
 | Your own machine shows up as a device | Add its address to `host_addresses` in `config.json`, then restart the ingester. |
 | The dashboard stopped starting after you changed Node.js versions with nvm | Run `sudo bash install.sh` again so it uses a version you still have. |
 | Nothing shows up after a reboot | Zeek may not start at boot by itself: `sudo /opt/zeek/bin/zeekctl start`. |
+| A port scan raised no alert | Scan from another device, not the Linux machine itself. Check the address isn't listed under "Addresses you marked This was me", and that the same address didn't raise a scan alert in the last 30 minutes. |
 | The sensor line says no traffic recently, but Zeek is running | The ingester may be reading the wrong folder. `journalctl -u homelab-watchdog-ingest -n 30` says "does not exist yet" if so; set `log_dir` in `config.json` to `/opt/zeek/logs/current` and run `sudo bash install.sh` again. |
 
 ---
@@ -297,15 +346,17 @@ cd web && HOST=127.0.0.1 PORT=3000 node .output/server/index.mjs
 
 ```
 README.md            this file
-SPEC.md              the build specification
 install.sh           installer: checks, builds, and sets up the services
 systemd/             the two service definitions install.sh installs
 schema.sql           database tables
 config.example.json  settings template (copy to config.json)
 ingester/
-  ingest.py          reads Zeek's logs into the database
-tests/
-  test_ingest.py     ingester tests: python3 -m unittest discover tests
+  ingest.py          reads Zeek's logs into the database, and runs detect.py every minute
+  detect.py          the rules that decide when to raise an alert
+  explanations.py    the wording of every alert
+tests/               python3 -m unittest discover tests
+  test_ingest.py     reading Zeek's logs
+  test_detect.py     the alert rules
   fixtures/          sample Zeek log lines, including one from a live sensor
 web/                 Nuxt 3 app
   server/api/        the API, one file per endpoint

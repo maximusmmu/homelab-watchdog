@@ -15,12 +15,17 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const result = writeDb()
+  const db = writeDb()
+  const result = db
     .prepare(`UPDATE devices SET user_label = ?, status = 'known' WHERE address = ?`)
     .run(label, address)
   if (result.changes === 0) {
     throw createError({ statusCode: 404, statusMessage: `No device with address ${address}` })
   }
+  // Naming the device is what its new-device alert asks for, so that alert
+  // is done with.
+  db.prepare(`UPDATE alerts SET acknowledged = 1 WHERE kind = 'new_device' AND orig_h = ?`)
+    .run(address)
 
   return { address, user_label: label, status: 'known' }
 })
