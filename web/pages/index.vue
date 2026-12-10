@@ -13,6 +13,7 @@ const { data: summary, refresh: refreshSummary, error } = await useFetch('/api/s
 const { data: alerts, refresh: refreshAlerts } = await useFetch('/api/alerts')
 const { data: devices, refresh: refreshDevices } = await useFetch('/api/devices')
 const { data: inbound, refresh: refreshInbound } = await useFetch('/api/inbound')
+const { data: silenced, refresh: refreshSilenced } = await useFetch('/api/suppressions')
 
 // The time of the latest poll, in seconds like Zeek's timestamps. Passed to
 // the sensor line so "3 minutes ago" keeps counting up even when no new
@@ -25,6 +26,7 @@ function refreshAll() {
   refreshAlerts()
   refreshDevices()
   refreshInbound()
+  refreshSilenced()
 }
 
 let timer: ReturnType<typeof setInterval> | undefined
@@ -109,6 +111,7 @@ const tabs = computed(() => {
         :alert="alert"
         @changed="refreshAll"
       />
+      <SilencedList v-if="silenced?.length" :silenced="silenced" @changed="refreshAll" />
     </section>
 
     <section v-show="activeTab === 'network'" id="panel-network" role="tabpanel" aria-labelledby="tab-network">

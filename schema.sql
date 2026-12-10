@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     what_happened   TEXT,
     why_it_matters  TEXT,
     what_to_do      TEXT,
+    orig_h          TEXT,          -- the address the alert is about
     evidence_uids   TEXT,          -- JSON array of connection UIDs
     acknowledged    INTEGER DEFAULT 0
 );

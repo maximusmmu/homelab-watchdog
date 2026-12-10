@@ -8,24 +8,15 @@ export default defineEventHandler((event) => {
   const alert = db.prepare('SELECT * FROM alerts WHERE id = ?').get(id) as AlertRow | undefined
   if (!alert) throw alertNotFound(id)
 
-  // The alerts table has no source address column, so the source is read
-  // from the alert's evidence: the address that started the earliest
-  // evidence connection. A port scan is one source trying many ports, so
-  // every evidence row has the same orig_h.
-  const source = db
-    .prepare(`
-      SELECT orig_h FROM connections
-      WHERE uid IN (SELECT value FROM json_each(?))
-      ORDER BY ts
-      LIMIT 1
-    `)
-    .get(alert.evidence_uids ?? '[]') as { orig_h: string } | undefined
-  if (!source) {
+  // Only a port scan has a source that "this was me" makes sense for. A new
+  // device alert is resolved by naming the device instead.
+  if (alert.kind !== 'port_scan' || !alert.orig_h) {
     throw createError({
       statusCode: 409,
-      statusMessage: `Alert ${id} has no evidence connections, so there is no source address to suppress`,
+      statusMessage: `Alert ${id} is not a port scan, so there is nothing to stop alerting about`,
     })
   }
+  const source = { orig_h: alert.orig_h }
 
   // Both changes happen together or not at all.
   db.transaction(() => {

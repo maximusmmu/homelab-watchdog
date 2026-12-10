@@ -25,11 +25,14 @@ import subprocess
 import sys
 import time
 
+from detect import Detector
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA_PATH = os.path.join(REPO_ROOT, "schema.sql")
 DEFAULT_CONFIG_PATH = os.path.join(REPO_ROOT, "config.json")
 
-# How often to write a one-line progress summary to the log.
+# How often to write a one-line progress summary to the log, and to look
+# for activity worth an alert (detect.py).
 SUMMARY_INTERVAL_SECONDS = 60
 
 log = logging.getLogger("ingest")
@@ -99,6 +102,8 @@ def open_database(db_path):
     for name, sql_type in (("local_orig", "INTEGER"), ("history", "TEXT"), ("ip_proto", "INTEGER")):
         if name not in existing:
             db.execute(f"ALTER TABLE connections ADD COLUMN {name} {sql_type}")
+    if "orig_h" not in {row[1] for row in db.execute("PRAGMA table_info(alerts)")}:
+        db.execute("ALTER TABLE alerts ADD COLUMN orig_h TEXT")
     return db
 
 
@@ -329,6 +334,7 @@ def run(config, replay=False):
     start_at_end = not replay
     conn_log = LogTailer(os.path.join(config["log_dir"], "conn.log"), start_at_end)
     dns_log = LogTailer(os.path.join(config["log_dir"], "dns.log"), start_at_end)
+    detector = Detector(config["host_addresses"])
 
     stopping = False
 
@@ -350,7 +356,12 @@ def run(config, replay=False):
                 db, conn_log.read_remaining_lines(), insert_connection, config["host_addresses"]
             )
             dns_count = ingest_lines(db, dns_log.read_remaining_lines(), insert_dns_query)
-            log.info("replay finished: %d connections, %d DNS queries", conn_count, dns_count)
+            db.commit()
+            alerts = detector.run(db)
+            log.info(
+                "replay finished: %d connections, %d DNS queries, %d alerts",
+                conn_count, dns_count, alerts,
+            )
             return
 
         while not stopping:
@@ -363,7 +374,11 @@ def run(config, replay=False):
             db.commit()
 
             if time.monotonic() - last_summary >= SUMMARY_INTERVAL_SECONDS:
-                log.info("last minute: %d connections, %d DNS queries", conn_count, dns_count)
+                alerts = detector.run(db)
+                log.info(
+                    "last minute: %d connections, %d DNS queries, %d new alerts",
+                    conn_count, dns_count, alerts,
+                )
                 # A missing log file is waited for rather than treated as an
                 # error (Zeek creates it with its first entry), but repeat it
                 # every minute so a wrong log_dir cannot go unnoticed.

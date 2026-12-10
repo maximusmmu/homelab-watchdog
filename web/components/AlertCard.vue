@@ -5,6 +5,7 @@ const props = defineProps<{
   alert: {
     id: number
     ts: number
+    kind: string
     severity: string
     title: string
     what_happened: string
@@ -52,7 +53,13 @@ async function post(action: 'acknowledge' | 'suppress') {
 
     <div class="actions">
       <button @click="post('acknowledge')">Dismiss</button>
-      <button :aria-expanded="confirmingThisWasMe" @click="confirmingThisWasMe = true">
+      <!-- Only a port scan has a source to stop alerting about. A new device
+           alert is resolved by naming the device instead. -->
+      <button
+        v-if="alert.kind === 'port_scan'"
+        :aria-expanded="confirmingThisWasMe"
+        @click="confirmingThisWasMe = true"
+      >
         This was me
       </button>
       <button :aria-expanded="showRaw" @click="showRaw = !showRaw">
@@ -65,7 +72,8 @@ async function post(action: 'acknowledge' | 'suppress') {
       <p>
         Choose this only if the activity was you, for example if you scanned your own
         machine to test it. The alert will be cleared, and <strong>alerts like this from the
-        same address will not be shown again</strong>, even if it happens again.
+        same address will not be shown again</strong>, even if it happens again. You can
+        undo this later from the list at the bottom of the alerts.
       </p>
       <p>
         If it wasn't you, or you're not sure, use <strong>Dismiss</strong> instead. That

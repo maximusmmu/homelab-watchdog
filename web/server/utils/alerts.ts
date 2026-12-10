@@ -10,6 +10,7 @@ export interface AlertRow {
   what_happened: string
   why_it_matters: string
   what_to_do: string
+  orig_h: string | null // the address the alert is about
   evidence_uids: string | null // JSON array as text
   acknowledged: number // SQLite has no boolean: 0 or 1
 }
